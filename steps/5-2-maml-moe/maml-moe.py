@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
 import matplotlib.pyplot as plt
+from torch.func import functional_call
 import copy
 
 # =========================
@@ -87,45 +88,53 @@ class MetaMoE(nn.Module):
 
 
 # =========================
-# Reptile Meta-Training
+# MAML Meta-Training
 # =========================
 model = MetaMoE(num_experts=4).to(device)
 
 meta_steps = 5000
 inner_steps = 5
 inner_lr = 0.01
-meta_lr = 0.1
+meta_lr = 0.001
+
+meta_optimizer = torch.optim.Adam(model.parameters(), lr=meta_lr)
 
 for step in range(meta_steps):
 
-    # Sample task
+    # Sample ONE task
     task = SineWaveTask(ood=False)
-    xs, ys = task.sample(5)
+    xs, ys = task.sample(20)
     xq, yq = task.sample(20)
 
-    # Clone model for inner-loop adaptation
-    fast_model = copy.deepcopy(model)
-    inner_optimizer = torch.optim.SGD(fast_model.parameters(), lr=inner_lr)
+    # -------- Inner Loop --------
+    fast_weights = dict(model.named_parameters())
 
-    # -------- Inner Loop (Task Adaptation) --------
     for _ in range(inner_steps):
-        pred_support, _ = fast_model(xs, xs, ys)
+        pred_support, _ = functional_call(model, fast_weights, (xs, xs, ys))
         loss_support = F.mse_loss(pred_support, ys)
 
-        inner_optimizer.zero_grad()
-        loss_support.backward()
-        inner_optimizer.step()
+        grads = torch.autograd.grad(
+            loss_support,
+            fast_weights.values(),
+            create_graph=True
+        )
 
-    # -------- Reptile Meta Update --------
-    with torch.no_grad():
-        for param, fast_param in zip(model.parameters(), fast_model.parameters()):
-            param.data += meta_lr * (fast_param.data - param.data)
+        fast_weights = {
+            name: param - inner_lr * grad
+            for (name, param), grad in zip(fast_weights.items(), grads)
+        }
+
+    # -------- Meta Loss (Query Set) --------
+    pred_query, _ = functional_call(model, fast_weights, (xq, xs, ys))
+    loss_query = F.mse_loss(pred_query, yq)
+
+    # -------- Meta Update --------
+    meta_optimizer.zero_grad()
+    loss_query.backward()
+    meta_optimizer.step()
 
     if step % 500 == 0:
-        pred_query, _ = fast_model(xq, xs, ys)
-        loss_query = F.mse_loss(pred_query, yq)
-        print(f"[Reptile] step {step} | Query loss: {loss_query.item():.4f}")
-
+        print(f"[MAML] step {step} | Query loss: {loss_query.item():.4f}")
 
 # =========================
 # Evaluation (with adaptation)
@@ -242,7 +251,7 @@ plt.show()
 id_losses = evaluate_many(num_tasks=100, ood=False)
 ood_losses = evaluate_many(num_tasks=100, ood=True)
 
-print("\n===== Узагальненість (Reptile)=====")
+print("\n===== Узагальненість (MaML)=====")
 print(f"Серодньоквадратична похибка в околі (ID):  {id_losses.mean():.4f} ± {id_losses.std():.4f}")
 print(f"Серодньоквадратична похибка в околі (OOD): {ood_losses.mean():.4f} ± {ood_losses.std():.4f}")
 print(f"Різниця середнього значення похибок:     {(ood_losses.mean() - id_losses.mean()):.4f}")

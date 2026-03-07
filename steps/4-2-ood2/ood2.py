@@ -16,11 +16,9 @@ np.random.seed(0)
 class SineWaveTask:
     def __init__(self, ood=False):
         if ood:
-            # OOD: larger amplitude + shifted phase
             self.amplitude = np.random.uniform(5.0, 7.0)
             self.phase = np.random.uniform(np.pi, 2 * np.pi)
         else:
-            # ID: training distribution
             self.amplitude = np.random.uniform(0.5, 4.0)
             self.phase = np.random.uniform(0, np.pi)
 
@@ -31,7 +29,7 @@ class SineWaveTask:
 
 
 # =========================
-# Task Encoder (Permutation Invariant)
+# Task Encoder
 # =========================
 class TaskEncoder(nn.Module):
     def __init__(self, hidden_dim=32, emb_dim=16):
@@ -48,7 +46,7 @@ class TaskEncoder(nn.Module):
 
 
 # =========================
-# Meta-Learning Mixture of Experts
+# Meta-MoE
 # =========================
 class MetaMoE(nn.Module):
     def __init__(self, num_experts=4, emb_dim=16):
@@ -96,8 +94,8 @@ meta_steps = 5000
 for step in range(meta_steps):
     task = SineWaveTask(ood=False)
 
-    xs, ys = task.sample(20)     # support set (few-shot)
-    xq, yq = task.sample(20)    # query set
+    xs, ys = task.sample(5)
+    xq, yq = task.sample(20)
 
     pred, _ = model(xq, xs, ys)
     loss = F.mse_loss(pred, yq)
@@ -111,62 +109,46 @@ for step in range(meta_steps):
 
 
 # =========================
-# Evaluation Function
+# Evaluation over many tasks
 # =========================
-def evaluate(ood=False):
-    task = SineWaveTask(ood=ood)
+def evaluate_many(num_tasks=100, ood=False):
+    losses = []
 
-    xs, ys = task.sample(5)
+    for _ in range(num_tasks):
+        task = SineWaveTask(ood=ood)
+        xs, ys = task.sample(5)
+        xq, yq = task.sample(50)
 
-    x_test = torch.linspace(-5, 5, 200).unsqueeze(1)
-    y_true = task.amplitude * torch.sin(x_test + task.phase)
+        with torch.no_grad():
+            pred, _ = model(xq, xs, ys)
+            loss = F.mse_loss(pred, yq)
 
-    with torch.no_grad():
-        pred, weights = model(x_test, xs, ys)
+        losses.append(loss.item())
 
-    return x_test, y_true, pred, weights
-
-
-# =========================
-# ID vs OOD Evaluation
-# =========================
-x_id, y_id, p_id, w_id = evaluate(ood=False)
-x_ood, y_ood, p_ood, w_ood = evaluate(ood=True)
+    return np.array(losses)
 
 
 # =========================
-# Visualization (THESIS FIGURES)
+# Run ID vs OOD benchmark
 # =========================
-plt.figure(figsize=(12, 4))
+id_losses = evaluate_many(num_tasks=100, ood=False)
+ood_losses = evaluate_many(num_tasks=100, ood=True)
 
-plt.subplot(1, 2, 1)
-plt.plot(x_id.numpy(), y_id.numpy(), label="Цільова функція (ID)")
-plt.plot(x_id.numpy(), p_id.numpy(), label="Результат моделі")
-plt.title("Завдання у околі (ID)")
+print("\n===== Узагальненість =====")
+print(f"Серодньоквадратична похибка в околі (ID):  {id_losses.mean():.4f} ± {id_losses.std():.4f}")
+print(f"Серодньоквадратична похибка в околі (OOD): {ood_losses.mean():.4f} ± {ood_losses.std():.4f}")
+print(f"Різниця середнього значення похибок:     {(ood_losses.mean() - id_losses.mean()):.4f}")
+
+
+# =========================
+# Visualization (Distribution of Errors)
+# =========================
+plt.figure(figsize=(8, 5))
+plt.hist(id_losses, bins=20, alpha=0.7, label="ID")
+plt.hist(ood_losses, bins=20, alpha=0.7, label="OOD")
+plt.xlabel("Средньоквадратична похибка")
+plt.ylabel("Кількість завдань")
+plt.title("Різниця розподілу похибок між ID та OOD")
 plt.legend()
-
-plt.subplot(1, 2, 2)
-plt.plot(x_ood.numpy(), y_ood.numpy(), label="Цільова функція (OOD)")
-plt.plot(x_ood.numpy(), p_ood.numpy(), label="Результат моделі")
-plt.title("Завдання за межами околу (OOD)")
-plt.legend()
-
-plt.tight_layout()
-plt.show()
-
-
-# =========================
-# Router Behavior (Interpretability)
-# =========================
-plt.figure(figsize=(10, 4))
-
-plt.subplot(1, 2, 1)
-plt.bar(range(w_id.size(1)), w_id.mean(dim=0).numpy())
-plt.title("Середні ваги експертів (ID)")
-
-plt.subplot(1, 2, 2)
-plt.bar(range(w_ood.size(1)), w_ood.mean(dim=0).numpy())
-plt.title("Середні ваги експертів (OOD)")
-
 plt.tight_layout()
 plt.show()

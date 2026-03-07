@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import numpy as np
 import matplotlib.pyplot as plt
+from torch.func import functional_call
 import copy
 
 # =========================
@@ -72,17 +73,15 @@ class MetaMoE(nn.Module):
             nn.Linear(32, num_experts)
         )
 
-    def forward(self, x_query, x_support, y_support):
-        task_emb = self.encoder(x_support, y_support)
-        task_emb = task_emb.expand(x_query.size(0), -1)
-
-        router_input = torch.cat([x_query, task_emb], dim=1)
+    def forward(self, x_query, task_emb):
+        # Pass the pre-calculated task_emb instead of raw support sets
+        task_emb_expanded = task_emb.expand(x_query.size(0), -1)
+        router_input = torch.cat([x_query, task_emb_expanded], dim=1)
         weights = F.softmax(self.router(router_input), dim=1)
 
         out = torch.zeros_like(x_query)
         for i, expert in enumerate(self.experts):
             out += weights[:, i:i+1] * expert(x_query)
-
         return out, weights
 
 
@@ -94,43 +93,44 @@ model = MetaMoE(num_experts=4).to(device)
 meta_steps = 5000
 inner_steps = 5
 inner_lr = 0.01
-meta_lr = 0.001   # smaller than Reptile (important!)
+meta_lr = 0.001
 
 meta_optimizer = torch.optim.Adam(model.parameters(), lr=meta_lr)
 
 for step in range(meta_steps):
 
-    # Sample task
+    # Sample ONE task
     task = SineWaveTask(ood=False)
-    xs, ys = task.sample(5)
+    xs, ys = task.sample(20)
     xq, yq = task.sample(20)
 
-    # -------- Inner Loop (Differentiable Adaptation) --------
-    fast_weights = {name: param for name, param in model.named_parameters()}
+    # -------- Inner Loop --------
+    fast_weights = dict(model.named_parameters())
+    
+    # Encoder is used to get task identity, but not adapted in inner loop
+    with torch.no_grad(): 
+        task_emb = model.encoder(xs, ys)
 
     for _ in range(inner_steps):
+        pred_support, _ = functional_call(model, fast_weights, (xs, task_emb))
+        loss_s = F.mse_loss(pred_support, ys)
 
-        pred_support, _ = model(xs, xs, ys)
-        loss_support = F.mse_loss(pred_support, ys)
-
+        # allow_unused=True prevents the crash for encoder params
         grads = torch.autograd.grad(
-            loss_support,
-            model.parameters(),
-            create_graph=True
+            loss_s,
+            fast_weights.values(),
+            create_graph=True,
+            allow_unused=True 
         )
 
+        # Update only the params that actually produced a gradient (Experts/Router)
         fast_weights = {
-            name: param - inner_lr * grad
-            for (name, param), grad in zip(model.named_parameters(), grads)
+            name: (param - inner_lr * grad if grad is not None else param)
+            for (name, param), grad in zip(fast_weights.items(), grads)
         }
 
-        # Load fast weights into model
-        with torch.no_grad():
-            for name, param in model.named_parameters():
-                param.copy_(fast_weights[name])
-
     # -------- Meta Loss (Query Set) --------
-    pred_query, _ = model(xq, xs, ys)
+    pred_query, _ = functional_call(model, fast_weights, (xq, task_emb))
     loss_query = F.mse_loss(pred_query, yq)
 
     # -------- Meta Update --------
@@ -141,8 +141,6 @@ for step in range(meta_steps):
     if step % 500 == 0:
         print(f"[MAML] step {step} | Query loss: {loss_query.item():.4f}")
 
-
-
 # =========================
 # Evaluation (with adaptation)
 # =========================
@@ -150,24 +148,33 @@ def evaluate_many(num_tasks=100, ood=False, adapt_steps=5):
     losses = []
 
     for _ in range(num_tasks):
+        # 1. Sample new task
         task = SineWaveTask(ood=ood)
-        xs, ys = task.sample(20)
-        xq, yq = task.sample(20)
+        xs, ys = task.sample(20) # Support set
+        xq, yq = task.sample(20) # Query set
 
+        # 2. Prepare local copy for adaptation
         fast_model = copy.deepcopy(model)
         optimizer = torch.optim.SGD(fast_model.parameters(), lr=inner_lr)
 
-        # Adapt at test time
+        # 3. Extract Task Identity (Fixed for this task)
+        with torch.no_grad():
+            task_emb = fast_model.encoder(xs, ys)
+
+        # 4. Adapt at test time using the support set
         for _ in range(adapt_steps):
-            pred_support, _ = fast_model(xs, xs, ys)
+            # Signature must match forward(x, task_emb)
+            pred_support, _ = fast_model(xs, task_emb)
             loss_support = F.mse_loss(pred_support, ys)
 
             optimizer.zero_grad()
             loss_support.backward()
             optimizer.step()
 
+        # 5. Evaluate on query set with the adapted weights
         with torch.no_grad():
-            pred_query, _ = fast_model(xq, xs, ys)
+            # Use the same task_emb for the query set
+            pred_query, _ = fast_model(xq, task_emb)
             loss_query = F.mse_loss(pred_query, yq)
 
         losses.append(loss_query.item())
@@ -180,28 +187,32 @@ def evaluate_many(num_tasks=100, ood=False, adapt_steps=5):
 # =========================
 def evaluate_single(ood=False, adapt_steps=5):
     task = SineWaveTask(ood=ood)
-
     xs, ys = task.sample(20)
-
     x_test = torch.linspace(-5, 5, 200).unsqueeze(1).to(device)
     y_true = task.amplitude * torch.sin(x_test + task.phase)
 
-    # Clone model for adaptation
     fast_model = copy.deepcopy(model)
+    
+    # 1. Get Task Embedding first
+    with torch.no_grad():
+        task_emb = fast_model.encoder(xs, ys)
+
+    # 2. Setup Optimizer (only for experts/router ideally)
     optimizer = torch.optim.SGD(fast_model.parameters(), lr=inner_lr)
 
-    # -------- Adapt on support set --------
+    # 3. Adapt on support set using the FIXED task_emb
     for _ in range(adapt_steps):
-        pred_support, _ = fast_model(xs, xs, ys)
+        # NEW SIGNATURE: (x, task_emb)
+        pred_support, _ = fast_model(xs, task_emb) 
         loss_support = F.mse_loss(pred_support, ys)
 
         optimizer.zero_grad()
         loss_support.backward()
         optimizer.step()
 
-    # -------- Evaluate on dense test grid --------
+    # 4. Evaluate on query set
     with torch.no_grad():
-        pred, weights = fast_model(x_test, xs, ys)
+        pred, weights = fast_model(x_test, task_emb)
 
     return x_test.cpu(), y_true.cpu(), pred.cpu(), weights.cpu()
 
