@@ -142,16 +142,16 @@ plt.figure(figsize=(12, 4))
 plt.subplot(1, 2, 1)
 plt.plot(x_id.numpy(), y_id.numpy(), label="Цільова функція (ID)")
 plt.plot(x_id.numpy(), p_id.numpy(), label="Результат моделі")
-plt.title("Завдання у околі (ID)")
 plt.legend()
 
 plt.subplot(1, 2, 2)
 plt.plot(x_ood.numpy(), y_ood.numpy(), label="Цільова функція (OOD)")
 plt.plot(x_ood.numpy(), p_ood.numpy(), label="Результат моделі")
-plt.title("Завдання за межами околу (OOD)")
 plt.legend()
 
 plt.tight_layout()
+
+plt.savefig("steps/4-1-ood1/4-accuracy.pdf")
 plt.show()
 
 
@@ -162,11 +162,10 @@ plt.figure(figsize=(10, 4))
 
 plt.subplot(1, 2, 1)
 plt.bar(range(w_id.size(1)), w_id.mean(dim=0).numpy())
-plt.title("Середні ваги експертів (ID)")
 
 plt.subplot(1, 2, 2)
 plt.bar(range(w_ood.size(1)), w_ood.mean(dim=0).numpy())
-plt.title("Середні ваги експертів (OOD)")
 
 plt.tight_layout()
+plt.savefig("steps/4-1-ood1/4-average_experts.pdf")
 plt.show()

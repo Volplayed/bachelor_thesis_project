@@ -148,6 +148,6 @@ plt.scatter(support_x.numpy(), support_y.numpy(), label="Опорні точки
 plt.plot(x_test.numpy(), y_true.numpy(), label="Цільова функція")
 plt.plot(x_test.numpy(), y_meta.numpy(), label="Мета-тренована модель")
 plt.plot(x_test.numpy(), y_nonmeta.numpy(), label="Немета-тренована модель")
-plt.title("Мета-тренована проти немета-тренованої моделі (Небачені дані)")
 plt.legend()
+plt.savefig("steps/3-meta_task_conditioned_routing/3-meta_vs_nonmeta_unseen.pdf", dpi=300)
 plt.show()
