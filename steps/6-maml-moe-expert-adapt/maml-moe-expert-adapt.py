@@ -103,7 +103,7 @@ for step in range(meta_steps):
 
     # Sample task
     task = SineWaveTask(ood=False)
-    xs, ys = task.sample(20)
+    xs, ys = task.sample(5)
     xq, yq = task.sample(20)
 
     # -------- Inner Loop (Differentiable Adaptation) --------
@@ -156,7 +156,7 @@ def evaluate_many(num_tasks=100, ood=False, adapt_steps=5):
 
     for _ in range(num_tasks):
         task = SineWaveTask(ood=ood)
-        xs, ys = task.sample(20)
+        xs, ys = task.sample(5)
         xq, yq = task.sample(20)
 
         fast_model = copy.deepcopy(model)
@@ -226,15 +226,13 @@ plt.figure(figsize=(12, 4))
 plt.subplot(1, 2, 1)
 plt.plot(x_id.numpy(), y_id.numpy(), label="Цільова функція (ID)")
 plt.plot(x_id.numpy(), p_id.numpy(), label="Результат моделі")
-plt.title("Завдання у околі (ID)")
 plt.legend()
 
 plt.subplot(1, 2, 2)
 plt.plot(x_ood.numpy(), y_ood.numpy(), label="Цільова функція (OOD)")
 plt.plot(x_ood.numpy(), p_ood.numpy(), label="Результат моделі")
-plt.title("Завдання за межами околу (OOD)")
 plt.legend()
-
+plt.savefig("steps/6-maml-moe-expert-adapt/8-accuracy.pdf")
 plt.tight_layout()
 plt.show()
 
@@ -247,12 +245,10 @@ plt.figure(figsize=(10, 4))
 
 plt.subplot(1, 2, 1)
 plt.bar(range(w_id.size(1)), w_id.mean(dim=0).numpy())
-plt.title("Середні ваги експертів (ID)")
 
 plt.subplot(1, 2, 2)
 plt.bar(range(w_ood.size(1)), w_ood.mean(dim=0).numpy())
-plt.title("Середні ваги експертів (OOD)")
-
+plt.savefig("steps/6-maml-moe-expert-adapt/8-average_experts.pdf")
 plt.tight_layout()
 plt.show()
 
@@ -277,7 +273,7 @@ plt.hist(id_losses, bins=20, alpha=0.7, label="ID")
 plt.hist(ood_losses, bins=20, alpha=0.7, label="OOD")
 plt.xlabel("Средньоквадратична похибка")
 plt.ylabel("Кількість завдань")
-plt.title("Різниця розподілу похибок між ID та OOD")
 plt.legend()
 plt.tight_layout()
+plt.savefig("steps/6-maml-moe-expert-adapt/8-accuracy_hist.pdf")
 plt.show()
